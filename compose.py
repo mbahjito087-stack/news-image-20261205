@@ -1,168 +1,206 @@
 #!/usr/bin/env python3
-"""Build-time composer for the news-image-20261205 entry.
+"""Compose the news-image-20261205 front page at build time.
 
-Composes art/hero.png (AI-generated strait-at-dusk art, no text) with a
-newspaper front-page layout into entry.png (1024x1024, under 1 MiB).
-Run once here; the runtime program (main.ts) only copies entry.png, so
-the graded run is deterministic and needs no network or fonts.
+Takes art/hero.png — AI-generated strait-at-dusk illustration, no text —
+and paints a newspaper front page over it with Pillow, saving the result
+as entry.png (1024x1024, under 1 MiB). Run once here. The runtime program
+(main.ts) only copies entry.png into the output directory, so the graded
+runs are deterministic and need no network, no fonts and no Pillow.
 
-Stories are the verified news of Saturday 5 December 2026:
-  lead      US F-16 goes down near the Strait of Hormuz; the pilot is
-            rescued by an unmanned boat; the cause is still unclear
-  Wash.     Ex-Trump adviser John Bolton sentenced to six months in
-            prison for mishandling classified information
-  Markets   Bitcoin falls below $50,000, first time in two years, on
-            fears about encryption security
-  Papua     Death toll in Papua unrest rises to 62
-  also      King Charles and tech leaders unveil AI-risk principles;
-            India raises its key rate to 6%; Gukesh draws game 9 of the
-            World Chess Championship; fire at Russia's Sarov nuclear
-            research centre kills five
+The day in the picture is Saturday 5 December 2026. The stories, all
+checked against the day's news digests before this file was written:
+  * A US F-16 goes down near the Strait of Hormuz; the pilot is picked
+    up by an unmanned boat and the cause is still unclear.
+  * John Bolton, ex-Trump national security adviser, is jailed for six
+    months over classified documents.
+  * Bitcoin slides below $50,000 for the first time in two years, on
+    fears about encryption security.
+  * The death toll in the Papua unrest rises to 62.
+  * Also: King Charles and tech leaders unveil AI-risk principles, India
+    raises its key rate to 6%, Gukesh draws game 9 in Geneva, and a fire
+    at Russia's Sarov nuclear research centre kills five.
 
-Layout (1024x1024, top to bottom):
-  masthead  y 0-110, deep navy band, gold rule, title + date line
-  hero      y 110-500, art/hero.png cropped to a 1024x390 band, with a
-            dark caption strip at its foot naming the Hormuz rescue
-  lead      y 514-594, one-line headline + deck on the F-16
-  rows      y 622-884, three stories (WASHINGTON / MARKETS / PAPUA),
-            each with a red kicker, bold headline and one-line body
-  also      y 922-972, "ALSO TODAY" strip, wrapped to fit
-  footer    y 992-1015, hairline rule + closing line
-Text is drawn with DejaVu fonts from the system font directory. The
-script validates the canvas size and the 1 MiB limit before exiting,
-so a layout or font regression fails loudly instead of shipping a
-wrong-sized image.
+The page is painted in sections, top to bottom: a navy masthead naming
+the day, the hero illustration with a caption strip, one big lead
+headline with its deck, three kicker rows, an "also today" strip and a
+footer line. Text uses the DejaVu faces shipped with the system. The
+script refuses to finish unless the canvas is exactly 1024x1024 and the
+file is at most 1 MiB, so a broken layout fails here, not at grading.
 """
 import os
+
 from PIL import Image, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-W, H = 1024, 1024
-PAPER = (248, 244, 236)
-INK = (17, 19, 23)
-NAVY = (13, 28, 52)
-RED = (176, 32, 26)
-GOLD = (233, 179, 76)
-GREY = (94, 92, 88)
-BODY = (64, 62, 58)
+ROOT = os.path.dirname(os.path.abspath(__file__))
+CANVAS_W, CANVAS_H = 1024, 1024
+PAPER_BG = (248, 244, 236)
+INK_FG = (17, 19, 23)
+NAVY_BAND = (13, 28, 52)
+ACCENT_RED = (176, 32, 26)
+GOLD_RULE = (233, 179, 76)
+MUTED = (94, 92, 88)
+BODY_FG = (64, 62, 58)
+HAIRLINE = (202, 198, 190)
 
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-
-
-def font(path, size):
-    return ImageFont.truetype(path, size)
+SERIF_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+SERIF_PLAIN = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
+SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SANS_PLAIN = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
-def shrink(draw, text, path, start, max_w):
-    """Largest font size (<= start) at which text fits max_w."""
-    size = start
-    while size > 10 and draw.textlength(text, font=font(path, size)) > max_w:
-        size -= 2
-    return font(path, size)
+def load_face(path, size):
+    return ImageFont.truetype(path, size=size)
 
 
-def wrap(draw, text, fnt, max_w):
-    words, lines, cur = text.split(), [], ""
-    for w in words:
-        t = (cur + " " + w).strip()
-        if draw.textlength(t, font=fnt) <= max_w:
-            cur = t
+def best_fit(draw, text, face_path, top_size, limit):
+    """Shrink from top_size until text fits limit, by halving the gap."""
+    lo, hi = 10, top_size
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if draw.textlength(text, font=load_face(face_path, mid)) <= limit:
+            lo = mid
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            hi = mid - 1
+    return load_face(face_path, lo)
+
+
+def wrap_text(draw, text, face, limit):
+    """Greedy word wrap of text to lines no wider than limit."""
+    lines, current = [], ""
+    for word in text.split():
+        trial = f"{current} {word}".strip()
+        if draw.textlength(trial, font=face) <= limit:
+            current = trial
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def centred(draw, y, text, fnt, fill, x0=0, x1=W):
-    w = draw.textlength(text, font=fnt)
-    draw.text(((x0 + x1 - w) / 2, y), text, font=fnt, fill=fill)
+def draw_centred(draw, y, text, face, fill):
+    tw = draw.textlength(text, font=face)
+    draw.text(((CANVAS_W - tw) / 2, y), text, font=face, fill=fill)
 
 
-def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
+def paint_masthead(draw):
+    draw.rectangle([0, 0, CANVAS_W, 110], fill=NAVY_BAND)
+    title_face = best_fit(
+        draw, "THE WORLD IN ONE DAY", SERIF_BOLD, 58, CANVAS_W - 80
+    )
+    draw_centred(draw, 12, "THE WORLD IN ONE DAY", title_face, PAPER_BG)
+    draw.rectangle([60, 78, CANVAS_W - 60, 81], fill=GOLD_RULE)
+    draw_centred(
+        draw, 86, "SATURDAY  \u2022  5 DECEMBER 2026",
+        load_face(SANS_BOLD, 25), GOLD_RULE,
+    )
 
-    # --- masthead ---
-    d.rectangle([0, 0, W, 110], fill=NAVY)
-    centred(d, 12, "THE WORLD IN ONE DAY",
-            shrink(d, "THE WORLD IN ONE DAY", SERIF_B, 58, W - 80),
-            (248, 244, 236))
-    d.rectangle([60, 78, W - 60, 81], fill=GOLD)
-    centred(d, 86, "SATURDAY  \u2022  5 DECEMBER 2026", font(SANS_B, 25), GOLD)
 
-    # --- hero art, cropped to a 1024x390 band ---
-    hero = Image.open(os.path.join(HERE, "art", "hero.png")).convert("RGB")
-    sw, sh = hero.size
-    crop_h = int(sw * 390 / 1024)
-    top = max(0, (sh - crop_h) // 2 - 40)
-    hero = hero.crop((0, top, sw, top + crop_h)).resize((1024, 390), Image.LANCZOS)
-    img.paste(hero, (0, 110))
-    d.rectangle([0, 110, W, 113], fill=RED)
-    # caption strip over the foot of the hero
-    d.rectangle([0, 460, W, 500], fill=(9, 13, 19))
-    centred(d, 468, "STRAIT OF HORMUZ \u2014 A US F-16 goes down; pilot rescued",
-            font(SANS, 22), (240, 238, 232))
-    d.rectangle([0, 500, W, 503], fill=RED)
+def paint_hero(page, draw):
+    hero = Image.open(os.path.join(ROOT, "art", "hero.png")).convert("RGB")
+    src_w, src_h = hero.size
+    band_h = int(src_w * 390 / 1024)
+    crop_top = max(0, (src_h - band_h) // 2 - 40)
+    band = hero.crop((0, crop_top, src_w, crop_top + band_h))
+    page.paste(band.resize((1024, 390), Image.LANCZOS), (0, 110))
+    draw.rectangle([0, 110, CANVAS_W, 113], fill=ACCENT_RED)
+    draw.rectangle([0, 460, CANVAS_W, 500], fill=(9, 13, 19))
+    draw_centred(
+        draw, 468, "STRAIT OF HORMUZ \u2014 A US F-16 goes down; pilot rescued",
+        load_face(SANS_PLAIN, 22), (240, 238, 232),
+    )
+    draw.rectangle([0, 500, CANVAS_W, 503], fill=ACCENT_RED)
 
-    # --- lead headline (one line, shrunk to fit) ---
-    y = 514
-    hl = shrink(d, "F-16 DOWN IN THE STRAIT OF HORMUZ", SERIF_B, 46, W - 60)
-    centred(d, y, "F-16 DOWN IN THE STRAIT OF HORMUZ", hl, INK)
-    y += 58
-    deck = "Pilot rescued by an unmanned boat; the cause is still unclear."
-    centred(d, y, deck, font(SERIF, 24), BODY)
 
-    # --- three story rows ---
+def paint_lead(draw):
+    headline = "F-16 DOWN IN THE STRAIT OF HORMUZ"
+    face = best_fit(draw, headline, SERIF_BOLD, 46, CANVAS_W - 60)
+    draw_centred(draw, 514, headline, face, INK_FG)
+    draw_centred(
+        draw, 572,
+        "Pilot rescued by an unmanned boat; the cause is still unclear.",
+        load_face(SERIF_PLAIN, 24), BODY_FG,
+    )
+
+
+STORIES = [
+    (
+        "WASHINGTON",
+        "Bolton jailed for six months",
+        "Ex-Trump adviser sentenced over classified documents.",
+    ),
+    (
+        "MARKETS",
+        "Bitcoin slides below $50,000",
+        "First time in two years, on encryption-security fears.",
+    ),
+    (
+        "PAPUA",
+        "Unrest death toll rises to 62",
+        "Violence follows the independence anniversary.",
+    ),
+]
+
+
+def paint_rows(draw):
     y = 622
-    d.rectangle([40, y, W - 40, y + 3], fill=INK)
+    draw.rectangle([40, y, CANVAS_W - 40, y + 3], fill=INK_FG)
     y += 16
-    stories = [
-        ("WASHINGTON", "Bolton jailed for six months",
-         "Ex-Trump adviser sentenced over classified documents."),
-        ("MARKETS", "Bitcoin slides below $50,000",
-         "First time in two years, on encryption-security fears."),
-        ("PAPUA", "Unrest death toll rises to 62",
-         "Violence follows the independence anniversary."),
-    ]
-    for kick, head, body in stories:
-        d.rectangle([40, y, 104, y + 6], fill=RED)
-        d.text((40, y + 12), kick, font=font(SANS_B, 22), fill=RED)
-        d.text((240, y + 10), head, font=font(SANS_B, 26), fill=INK)
-        d.text((240, y + 44), body, font=font(SANS, 20), fill=BODY)
+    for kicker, headline, body in STORIES:
+        draw.rectangle([40, y, 104, y + 6], fill=ACCENT_RED)
+        draw.text((40, y + 12), kicker, font=load_face(SANS_BOLD, 22),
+                  fill=ACCENT_RED)
+        draw.text((240, y + 10), headline, font=load_face(SANS_BOLD, 26),
+                  fill=INK_FG)
+        draw.text((240, y + 44), body, font=load_face(SANS_PLAIN, 20),
+                  fill=BODY_FG)
         y += 82
-        d.rectangle([40, y - 8, W - 40, y - 7], fill=(202, 198, 190))
+        draw.rectangle([40, y - 8, CANVAS_W - 40, y - 7], fill=HAIRLINE)
 
-    # --- also-today strip ---
-    y += 4
-    also = ("ALSO TODAY  \u00b7  King Charles and tech leaders unveil AI-risk "
-            "principles  \u00b7  India raises its key rate to 6%  \u00b7  "
-            "Gukesh draws game 9 in Geneva  \u00b7  Sarov fire kills five")
-    af = font(SANS, 19)
-    for line in wrap(d, also, af, W - 80):
-        centred(d, y, line, af, GREY)
+
+def paint_also(draw):
+    strip = (
+        "ALSO TODAY  \u00b7  King Charles and tech leaders unveil AI-risk "
+        "principles  \u00b7  India raises its key rate to 6%  \u00b7  "
+        "Gukesh draws game 9 in Geneva  \u00b7  Sarov fire kills five"
+    )
+    face = load_face(SANS_PLAIN, 19)
+    y = 890
+    for line in wrap_text(draw, strip, face, CANVAS_W - 80):
+        draw_centred(draw, y, line, face, MUTED)
         y += 26
 
-    # --- footer ---
-    d.rectangle([40, 992, W - 40, 993], fill=GREY)
-    centred(d, 998, "The world on Saturday 5 December 2026 \u2014 one day, one image.",
-            font(SANS, 17), GREY)
 
-    out = os.path.join(HERE, "entry.png")
-    img.save(out, "PNG", optimize=True)
-    # Validate the composed image before reporting success: the canvas
-    # must be exactly 1024x1024 and the file at most 1 MiB, matching
-    # the bounty limits that main.ts re-checks at run time.
-    assert img.size == (W, H), f"canvas is {img.size}, expected {(W, H)}"
-    size = os.path.getsize(out)
-    assert size <= 1_048_576, f"entry.png is {size} bytes (max 1 MiB)"
-    print("wrote", out, size, "bytes")
+def paint_footer(draw):
+    draw.rectangle([40, 992, CANVAS_W - 40, 993], fill=MUTED)
+    draw_centred(
+        draw, 998,
+        "The world on Saturday 5 December 2026 \u2014 one day, one image.",
+        load_face(SANS_PLAIN, 17), MUTED,
+    )
 
 
-if __name__ == "__main__":
-    main()
+def build():
+    page = Image.new("RGB", (CANVAS_W, CANVAS_H), PAPER_BG)
+    draw = ImageDraw.Draw(page)
+    paint_masthead(draw)
+    paint_hero(page, draw)
+    paint_lead(draw)
+    paint_rows(draw)
+    paint_also(draw)
+    paint_footer(draw)
+    out = os.path.join(ROOT, "entry.png")
+    page.save(out, "PNG", optimize=True)
+    # Refuse to finish unless the canvas and the file meet the bounty
+    # limits, so a broken layout fails here instead of at grading.
+    assert page.size == (CANVAS_W, CANVAS_H), (
+        f"canvas is {page.size}, expected {(CANVAS_W, CANVAS_H)}"
+    )
+    nbytes = os.path.getsize(out)
+    assert nbytes <= 1_048_576, f"entry.png is {nbytes} bytes (max 1 MiB)"
+    print("wrote", out, nbytes, "bytes")
+
+
+build()
